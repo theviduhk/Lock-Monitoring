@@ -13,6 +13,9 @@
 (function () {
     'use strict';
 
+    // Health info read by monitor.js (auto-restart watchdog)
+    window.__tm = { start: Date.now(), lastRun: Date.now(), lastApiOk: Date.now(), lastNonEmpty: Date.now(), okProjects: 0, tasks: 0 };
+
     const FIREBASE_DB_URL = 'https://locks-d2916-default-rtdb.firebaseio.com';
     const FIREBASE_LIVE_PATH = '/team_monitor_logs/current_snapshot';
     const FIREBASE_HISTORY_PATH = '/team_monitor_logs/history';
@@ -29,7 +32,7 @@
     };
 
     const DEFAULT_PROJECTS = [
-        { name: 'cbcdairyil',        sla: 15 },
+        { name: 'cbcdairyil',        sla: 20 },
         { name: 'inbevci',           sla: 15 },
         { name: 'inbevnl',           sla: 15 },
         { name: 'marsbh',            sla: 15 },
@@ -1216,6 +1219,16 @@
                 }
             });
             updateProjStatus(); trackTaskChanges(data);
+
+            // ---- Health info for monitor.js watchdog ----
+            {
+                const okCount = projects.filter(p => (projectStatus.get(p) || {}).status === 'success').length;
+                const t = window.__tm, n = Date.now();
+                t.lastRun = n; t.okProjects = okCount; t.tasks = data.length;
+                if (okCount > 0) t.lastApiOk = n;
+                if (data.length > 0) t.lastNonEmpty = n;
+            }
+
             currentProcessedData = data;
             const activeTab = shadow.querySelector('.tm-tab.tm-tab-on');
             if (activeTab && activeTab.dataset.tab !== 'projects') renderTab();
