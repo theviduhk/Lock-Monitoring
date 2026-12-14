@@ -4,13 +4,18 @@ const path = require('path');
 const { execSync } = require('child_process');
 
 // ================== CONFIG ==================
-// Credentials come from GitHub Secrets (TM_USER / TM_PASS). No hardcoded fallback.
-const USERNAME = process.env.TM_USER;
-const PASSWORD = process.env.TM_PASS;
-if (!USERNAME || !PASSWORD) {
-  console.error('TM_USER / TM_PASS env vars are missing. Add them as GitHub Secrets.');
+// Credentials: GitHub Secrets (TM_USER / TM_PASS) are used if they exist.
+// Otherwise the fallback values below are used (ONLY safe in a PRIVATE repo).
+const FALLBACK_USER = 'PUT_YOUR_EMAIL_HERE';
+const FALLBACK_PASS = 'PUT_YOUR_NEW_PASSWORD_HERE';
+
+const USERNAME = (process.env.TM_USER || '').trim() || FALLBACK_USER;
+const PASSWORD = (process.env.TM_PASS || '').trim() || FALLBACK_PASS;
+if (USERNAME.startsWith('PUT_') || PASSWORD.startsWith('PUT_')) {
+  console.error('No credentials found. Fill FALLBACK_USER / FALLBACK_PASS in monitor.js or add GitHub Secrets TM_USER / TM_PASS.');
   process.exit(1);
 }
+console.log(`Using credentials from ${process.env.TM_USER ? 'GitHub Secrets' : 'monitor.js fallback'} (user: ${USERNAME})`);
 
 const DASHBOARD_URL = 'https://smart-prod.trax-cloud.com/leader-dashboard/dashboard';
 const SCRIPT_PATH = path.join(__dirname, 'team-monitor.user.js');
