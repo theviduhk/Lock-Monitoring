@@ -4,16 +4,27 @@ const path = require('path');
 const { execSync } = require('child_process');
 
 // ================== CONFIG ==================
-const USERNAME = process.env.TM_USER || 'thevidu@gssintl.biz';
-const PASSWORD = process.env.TM_PASS || '202561208202690Ts@@@@';
+// Credentials come from GitHub Secrets (TM_USER / TM_PASS). No hardcoded fallback.
+const USERNAME = process.env.TM_USER;
+const PASSWORD = process.env.TM_PASS;
+if (!USERNAME || !PASSWORD) {
+  console.error('TM_USER / TM_PASS env vars are missing. Add them as GitHub Secrets.');
+  process.exit(1);
+}
 
 const DASHBOARD_URL = 'https://smart-prod.trax-cloud.com/leader-dashboard/dashboard';
 const SCRIPT_PATH = path.join(__dirname, 'team-monitor.user.js');
 
-const REDISPATCH_AFTER_MIN = 340; // next run eka queue karanawa
-const EXIT_AFTER_MIN = 348;       // meka iwara wenawa (job timeout 355)
+const REDISPATCH_AFTER_MIN = 340; // queue the next run
+const EXIT_AFTER_MIN = 348;       // finish before the job timeout (355)
 const CHECK_EVERY_MS = 60 * 1000;
 const HEARTBEAT_EVERY = 5;        // minutes
+
+// ---- Auto-restart thresholds ----
+const STUCK_MIN = 3;              // monitorData has not run for this long -> restart
+const API_DEAD_MIN = 3;           // every project API failing for this long -> restart
+const EMPTY_MIN = 10;             // no lock data at all for this long -> restart
+const RESTART_COOLDOWN_MIN = 15;  // minimum gap between "empty data" restarts (avoids restart loops)
 // ============================================
 
 const log = (...a) => console.log(`[${new Date().toISOString()}]`, ...a);
@@ -21,6 +32,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function screenshot(page, name) {
   try {
+    if (!page) return;
     fs.mkdirSync('debug', { recursive: true });
     await page.screenshot({ path: `debug/${name}-${Date.now()}.png`, fullPage: true });
   } catch (e) {}
@@ -118,13 +130,24 @@ async function setup(page) {
   throw lastErr;
 }
 
+// Reads health info exposed by the userscript (window.__tm) and the UI
 async function getInfo(page) {
   return page.evaluate(() => {
     const host = document.getElementById('tm-shadow-host');
     const r = host && host.shadowRoot;
-    if (!r) return null;
+    const t = window.__tm;
+    if (!r || !t) return null;
     const g = s => (r.querySelector(s) || {}).textContent || '';
-    return { ts: g('.tm-ts'), fb: g('#tm-fbstat'), proj: g('.tm-projstat') };
+    const now = Date.now();
+    return {
+      ts: g('.tm-ts'),
+      fb: g('#tm-fbstat'),
+      proj: g('.tm-projstat'),
+      tasks: t.tasks,
+      sinceRun: (now - t.lastRun) / 60000,
+      sinceApiOk: (now - t.lastApiOk) / 60000,
+      sinceNonEmpty: (now - t.lastNonEmpty) / 60000,
+    };
   });
 }
 
@@ -141,22 +164,34 @@ function dispatchNextRun() {
 (async () => {
   const start = Date.now();
   let dispatched = false;
+  let lastRestart = Date.now();
 
   const browser = await chromium.launch({
     headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
-  const ctx = await browser.newContext({
-    bypassCSP: true,
-    viewport: { width: 1500, height: 900 },
-    permissions: ['notifications'],
-  });
-  const page = await ctx.newPage();
-  page.on('pageerror', e => log('pageerror:', e.message));
 
-  await setup(page);
+  let ctx = null;
+  let page = null;
 
+  // Fresh context = fresh cookies/session/JS. Old workers and timers are all destroyed.
+  async function newSession() {
+    if (ctx) await ctx.close().catch(() => {});
+    ctx = null; page = null;
+    ctx = await browser.newContext({
+      bypassCSP: true,
+      viewport: { width: 1500, height: 900 },
+      permissions: ['notifications'],
+    });
+    page = await ctx.newPage();
+    page.on('pageerror', e => log('pageerror:', e.message));
+    await setup(page);
+    lastRestart = Date.now();
+  }
+
+  let needRestart = true; // initial start
   let tick = 0;
+
   while (true) {
     const elapsedMin = (Date.now() - start) / 60000;
     if (elapsedMin >= EXIT_AFTER_MIN) break;
@@ -166,26 +201,48 @@ function dispatchNextRun() {
       dispatched = true;
     }
 
+    if (needRestart) {
+      try {
+        log('Starting fresh session...');
+        await newSession();
+        needRestart = false;
+      } catch (e) {
+        log('Session start failed:', e.message);
+        await screenshot(page, 'session-fail');
+        await sleep(15000);
+        continue; // try again
+      }
+    }
+
     await sleep(CHECK_EVERY_MS);
     tick++;
 
     try {
       const info = await getInfo(page);
       const sessionBad = await needsLogin(page);
-      const apiDead = info && /^\s*0\//.test(info.proj);
+      const sinceRestartMin = (Date.now() - lastRestart) / 60000;
 
-      if (!info || sessionBad || apiDead) {
-        log('Problem detected (session/UI/API). Re-setup...', { info, sessionBad });
-        await setup(page);
+      let reason = null;
+      if (!info) reason = 'UI/script missing';
+      else if (sessionBad) reason = 'session expired / login page';
+      else if (info.sinceRun > STUCK_MIN) reason = `monitorData stuck ${info.sinceRun.toFixed(1)}m`;
+      else if (info.sinceApiOk > API_DEAD_MIN) reason = `all APIs failing ${info.sinceApiOk.toFixed(1)}m`;
+      else if (info.sinceNonEmpty > EMPTY_MIN && sinceRestartMin > RESTART_COOLDOWN_MIN)
+        reason = `no lock data for ${info.sinceNonEmpty.toFixed(1)}m`;
+
+      if (reason) {
+        log('Restarting from scratch ->', reason, info || '');
+        await screenshot(page, 'before-restart');
+        needRestart = true;
         continue;
       }
+
       if (tick % HEARTBEAT_EVERY === 0) {
-        log(`Heartbeat | last refresh: ${info.ts} | firebase: ${info.fb} | projects: ${info.proj}`);
+        log(`Heartbeat | last refresh: ${info.ts} | tasks: ${info.tasks} | firebase: ${info.fb} | projects: ${info.proj}`);
       }
     } catch (e) {
       log('Loop error:', e.message);
-      await screenshot(page, 'loop-error');
-      try { await setup(page); } catch (e2) { log('Recovery failed:', e2.message); }
+      needRestart = true; // page crash etc.
     }
   }
 
