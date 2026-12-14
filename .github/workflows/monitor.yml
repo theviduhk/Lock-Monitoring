@@ -3,13 +3,13 @@ name: Team Monitor
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 */6 * * *'   # safety net: restarts the chain if it ever stops
+    - cron: '0 */6 * * *'   # safety net: chain eka nawathunoth restart wenawa
 
 permissions:
   actions: write
   contents: read
 
-# One run at a time, one pending. Chains don't pile up.
+# Ekata ekak run wenawa, ekak pending. Chains wadi wenne na.
 concurrency:
   group: team-monitor
   cancel-in-progress: false
