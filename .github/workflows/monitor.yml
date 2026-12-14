@@ -3,13 +3,13 @@ name: Team Monitor
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 */6 * * *'   # safety net: chain eka nawathunoth restart wenawa
+    - cron: '0 */6 * * *'   # safety net: restarts the chain if it ever stops
 
 permissions:
   actions: write
   contents: read
 
-# Ekata ekak run wenawa, ekak pending. Chains wadi wenne na.
+# One run at a time, one pending. Chains don't pile up.
 concurrency:
   group: team-monitor
   cancel-in-progress: false
@@ -18,6 +18,10 @@ jobs:
   monitor:
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    env:
+      TM_USER: ${{ secrets.TM_USER }}
+      TM_PASS: ${{ secrets.TM_PASS }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -25,16 +29,21 @@ jobs:
         with:
           node-version: 20
 
+      - name: Check secrets (diagnostic)
+        run: |
+          echo "TM_USER length: ${#TM_USER}"
+          echo "TM_PASS length: ${#TM_PASS}"
+          if [ -z "$TM_USER" ] || [ -z "$TM_PASS" ]; then
+            echo "::error::TM_USER / TM_PASS is empty. Add them under Settings > Secrets and variables > Actions > Repository secrets (exact names, case-sensitive)."
+            exit 1
+          fi
+
       - name: Install deps
         run: |
           npm install
           npx playwright install --with-deps chromium
 
       - name: Run monitor
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TM_USER: ${{ secrets.TM_USER }}
-          TM_PASS: ${{ secrets.TM_PASS }}
         run: node monitor.js
 
       - name: Upload debug screenshots
