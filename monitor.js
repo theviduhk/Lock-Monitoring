@@ -26,6 +26,11 @@ const RESTART_COOLDOWN_MIN = 15;  // minimum gap between "empty data" restarts (
 
 const log = (...a) => console.log(`[${new Date().toISOString()}]`, ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Prevents a frozen page from hanging the watchdog forever
+const withTimeout = (promise, ms, label) => Promise.race([
+  promise,
+  new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out after ${ms / 1000}s`)), ms)),
+]);
 
 async function screenshot(page, name) {
   try {
@@ -173,7 +178,7 @@ function dispatchNextRun() {
 
   // Fresh context = fresh cookies/session/JS. Old workers and timers are all destroyed.
   async function newSession() {
-    if (ctx) await ctx.close().catch(() => {});
+    if (ctx) await withTimeout(ctx.close(), 15000, 'ctx.close').catch(() => {});
     ctx = null; page = null;
     ctx = await browser.newContext({
       bypassCSP: true,
@@ -201,7 +206,7 @@ function dispatchNextRun() {
     if (needRestart) {
       try {
         log('Starting fresh session...');
-        await newSession();
+        await withTimeout(newSession(), 5 * 60 * 1000, 'newSession');
         needRestart = false;
       } catch (e) {
         log('Session start failed:', e.message);
@@ -215,8 +220,8 @@ function dispatchNextRun() {
     tick++;
 
     try {
-      const info = await getInfo(page);
-      const sessionBad = await needsLogin(page);
+      const info = await withTimeout(getInfo(page), 30000, 'getInfo');
+      const sessionBad = await withTimeout(needsLogin(page), 30000, 'needsLogin');
       const sinceRestartMin = (Date.now() - lastRestart) / 60000;
 
       let reason = null;
