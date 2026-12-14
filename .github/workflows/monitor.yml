@@ -29,15 +29,6 @@ jobs:
         with:
           node-version: 20
 
-      - name: Check secrets (diagnostic)
-        run: |
-          echo "TM_USER length: ${#TM_USER}"
-          echo "TM_PASS length: ${#TM_PASS}"
-          if [ -z "$TM_USER" ] || [ -z "$TM_PASS" ]; then
-            echo "::error::TM_USER / TM_PASS is empty. Add them under Settings > Secrets and variables > Actions > Repository secrets (exact names, case-sensitive)."
-            exit 1
-          fi
-
       - name: Install deps
         run: |
           npm install
